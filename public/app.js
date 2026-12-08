@@ -20,13 +20,14 @@ function h(tag, props = {}, ...kids) {
   for (const kid of kids.flat(Infinity)) { if (kid === null || kid === undefined || kid === false) continue; e.append(kid.nodeType ? kid : document.createTextNode(kid)); }
   return e;
 }
+const httpMsg = (r) => `Server answered ${r.status}${r.statusText ? ' ' + r.statusText : ''} with no details. The EDITH server may have stopped, or the Codespaces connection dropped. Reload the page. If it keeps happening, run in the terminal: tail -n 40 /tmp/edith.log`;
 async function api(url, opts = {}) {
   const o = { method: opts.method || 'GET', headers: {} };
   if (opts.body instanceof FormData) o.body = opts.body;
   else if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(opts.body); }
   const r = await fetch(url, o);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw new Error(j.error || httpMsg(r));
   return j;
 }
 let toastT;
@@ -100,6 +101,7 @@ function renderMessages() {
   box.scrollTop = box.scrollHeight;
 }
 function bubble(role, text, cls = '') {
+  if (cls === 'err' && !String(text ?? '').trim()) text = 'Something went wrong, but the server gave no details. Reload the page and check the terminal log: tail -n 40 /tmp/edith.log';
   const b = h('div', { class: `msg ${role} ${cls}` }); b.innerHTML = md(text); return b;
 }
 function renderAttach() {
@@ -126,8 +128,10 @@ async function send(text) {
   const setStatus = (t) => { const x = live.querySelector('.stxt'); if (x) x.textContent = t; box.scrollTop = box.scrollHeight; };
   try {
     const res = await fetch(`/api/chats/${S.chat.id}/message`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, attachments: ids }) });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || httpMsg(res));
     const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+    let finished = false;
+    try {
     for (;;) {
       const { value, done } = await reader.read(); if (done) break;
       buf += dec.decode(value, { stream: true });
@@ -136,12 +140,19 @@ async function send(text) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
         if (!line.startsWith('data:')) continue;
         const ev = JSON.parse(line.slice(5));
+        if (ev.type === 'text' || ev.type === 'error' || ev.type === 'done') finished = true;
         if (ev.type === 'tool') setStatus('⚙ ' + ev.text);
         else if (ev.type === 'status') setStatus(ev.text);
         else if (ev.type === 'text') { live.replaceWith(bubble('assistant', ev.text)); S.chat.messages.push({ role: 'assistant', content: ev.text }); }
         else if (ev.type === 'error') { live.replaceWith(bubble('assistant', ev.text, 'err')); if (/key/i.test(ev.text)) refreshSettings(); }
         else if (ev.type === 'project') { S.chat.project = ev.project; renderStepper(); renderStudio(); }
       }
+    }
+    } catch (_) { /* connection dropped while reading */ }
+    if (!finished) {
+      // The server keeps working even if the connection drops. Look for the saved answer.
+      const ok = await recoverReply(live, S.chat.messages.length);
+      if (!ok) live.replaceWith(bubble('assistant', 'The connection dropped and no answer arrived yet. Reload the page and open this chat from History. If it keeps happening, run in the terminal: tail -n 40 /tmp/edith.log', 'err'));
     }
   } catch (e) {
     live.replaceWith(bubble('assistant', e.message, 'err'));
@@ -151,6 +162,18 @@ async function send(text) {
     refreshChats(); refreshSettings();
     S.chat.title = S.chats.find((c) => c.id === S.chat.id)?.title || S.chat.title;
   }
+}
+
+async function recoverReply(live, n) {
+  const x = live.querySelector('.stxt'); if (x) x.textContent = 'Connection dropped. EDITH may still be working. Checking…';
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const c = await api(`/api/chats/${S.chat.id}`);
+      if (c.messages.length >= n + 1 && c.messages[c.messages.length - 1].role === 'assistant') { S.chat = c; renderMessages(); renderStepper(); renderStudio(); return true; }
+    } catch (_) { /* server may be restarting; keep trying */ }
+  }
+  return false;
 }
 
 async function uploadFiles(files) {
