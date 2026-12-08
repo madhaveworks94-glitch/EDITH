@@ -258,7 +258,7 @@ async function maybeSummarize(chat) {
   const old = chat.messages.slice(start, cut).map((m) => `${m.role.toUpperCase()}: ${String(m.content).slice(0, 2000)}`).join('\n');
   try {
     const text = await ask({
-      model: getDb().settings.chatModel,
+      role: 'chat',
       system: 'You compress a conversation between a user and a video-director AI so a new AI session can continue seamlessly. Keep: user preferences, decisions, constraints, references, asset facts, what has been done and what is pending. Be dense, max 400 words.',
       content: `${chat.summary ? 'Previous summary:\n' + chat.summary + '\n\n' : ''}New messages to fold in:\n${old}`,
     });
@@ -283,7 +283,6 @@ export async function runTurn(chat, userText, attachmentIds, emit) {
 
   await maybeSummarize(chat);
 
-  const settings = getDb().settings;
   let handoff = '';
   const messages = [{ role: 'system', content: '' }, ...contextMessages(chat)];
   const actions = [];
@@ -291,9 +290,9 @@ export async function runTurn(chat, userText, attachmentIds, emit) {
   for (let step = 0; step < 30; step++) {
     messages[0].content = systemPrompt(chat) + handoff;
     const { message } = await chatCompletion({
-      messages, tools: TOOLS, model: settings.chatModel,
+      messages, tools: TOOLS, role: 'chat',
       onRotate: (from, to) => {
-        handoff = `\n\n[HANDOFF] API key "${from.label}" ran out (${from.reason || 'limit'}). You are now running on key "${to.label}". The conversation above is the complete context, including all tool results so far. Continue exactly where you stopped; do not restart and do not re-ask answered questions.`;
+        handoff = `\n\n[HANDOFF] API key "${from.label}" ran out (${from.reason || 'limit'}). You are now running on key "${to.label}" (${to.provider || 'openrouter'}). The conversation above is the complete context, including all tool results so far. Continue exactly where you stopped; do not restart and do not re-ask answered questions.`;
         messages[0].content = systemPrompt(chat) + handoff;
         emit({ type: 'status', text: `Key "${from.label}" is used up. Switched to "${to.label}" with full context.` });
       },
