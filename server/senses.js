@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { getDb } from './db.js';
-import { ask } from './llm.js';
+import { ask, transcribeHF, modelFor } from './llm.js';
+import { listKeys } from './keys.js';
 
 const run = promisify(execFile);
 const MAX_BUF = 1024 * 1024 * 64;
@@ -44,8 +44,13 @@ export async function extractFrames(file, kind, count = 6) {
     for (let i = 0; i < times.length; i++) {
       const jpg = path.join(dir, `f${i}.jpg`);
       const args = kind === 'video' ? ['-y', '-ss', String(times[i]), '-i', file] : ['-y', '-i', file];
-      await run('ffmpeg', [...args, '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", '-q:v', '5', jpg], { maxBuffer: MAX_BUF });
-      out.push({ t: times[i], dataUrl: 'data:image/jpeg;base64,' + fs.readFileSync(jpg).toString('base64') });
+      let buf;
+      for (const w of [768, 576, 448, 320]) {
+        await run('ffmpeg', [...args, '-frames:v', '1', '-vf', `scale='min(${w},iw)':-2`, '-q:v', '7', jpg], { maxBuffer: MAX_BUF });
+        buf = fs.readFileSync(jpg);
+        if (buf.length < 150 * 1024) break; // small enough for every provider
+      }
+      out.push({ t: times[i], dataUrl: 'data:image/jpeg;base64,' + buf.toString('base64') });
     }
     return out;
   } finally {
@@ -73,11 +78,31 @@ export async function describeFrames(frames, question = '', label = 'media') {
     },
     ...frames.map((f) => ({ type: 'image_url', image_url: { url: f.dataUrl } })),
   ];
-  return ask({ model: getDb().settings.visionModel, content });
+  return ask({ role: 'vision', content });
 }
 
 export async function describeImageBuffer(buf, question = '') {
   return describeFrames([{ t: 0, dataUrl: 'data:image/jpeg;base64,' + buf.toString('base64') }], question, 'screenshot');
+}
+
+/**
+ * Hear one audio chunk. Best: an audio-capable chat model on OpenRouter (full analysis).
+ * Fallback: Whisper on Hugging Face (transcript only). NVIDIA chat models cannot take audio.
+ */
+async function hearChunk(buf, prompt) {
+  const canChat = listKeys().some((k) => (k.provider || 'openrouter') === 'openrouter') && modelFor('openrouter', 'audio');
+  const canWhisper = listKeys().some((k) => k.provider === 'huggingface') && modelFor('huggingface', 'audio');
+  let chatError = null;
+  if (canChat) {
+    try {
+      return await ask({ role: 'audio', providers: ['openrouter'], content: [{ type: 'text', text: prompt }, { type: 'input_audio', input_audio: { data: buf.toString('base64'), format: 'mp3' } }] });
+    } catch (e) { chatError = e; if (!canWhisper) throw e; }
+  }
+  if (canWhisper) {
+    const t = await transcribeHF(buf);
+    return `(Transcript only, from Whisper. No music analysis available with your current providers.)\n${t || '[no speech detected]'}`;
+  }
+  throw chatError || new Error('Hearing needs an OpenRouter audio model, or a Hugging Face key with a Whisper model (Settings → Models → Hearing).');
 }
 
 /** Listen to an audio/video asset: transcript + music/mood analysis, in 5-minute chunks. */
@@ -92,20 +117,12 @@ export async function hearAsset(asset, { maxMinutes = 15, question = '' } = {}) 
     const parts = fs.readdirSync(dir).filter((f) => f.endsWith('.mp3')).sort();
     const results = [];
     for (let i = 0; i < parts.length; i++) {
-      const data = fs.readFileSync(path.join(dir, parts[i])).toString('base64');
-      const text = await ask({
-        model: getDb().settings.audioModel,
-        content: [
-          {
-            type: 'text',
-            text:
-              `Listen carefully. This is part ${i + 1} of ${parts.length} of "${asset.name}"; it starts at ${fmt(i * CH)} (add that offset to timestamps).\n` +
-              `Return: 1) transcript with [mm:ss] timestamps (original language), 2) speakers/tone/emotion, 3) music or sound effects (genre, tempo/BPM guess, energy changes, beat drops), ` +
-              `4) best cut points / moments to sync visuals to. Be precise and compact.` + (question ? `\nAlso answer: ${question}` : ''),
-          },
-          { type: 'input_audio', input_audio: { data, format: 'mp3' } },
-        ],
-      });
+      const buf = fs.readFileSync(path.join(dir, parts[i]));
+      const prompt =
+        `Listen carefully. This is part ${i + 1} of ${parts.length} of "${asset.name}"; it starts at ${fmt(i * CH)} (add that offset to timestamps).\n` +
+        `Return: 1) transcript with [mm:ss] timestamps (original language), 2) speakers/tone/emotion, 3) music or sound effects (genre, tempo/BPM guess, energy changes, beat drops), ` +
+        `4) best cut points / moments to sync visuals to. Be precise and compact.` + (question ? `\nAlso answer: ${question}` : '');
+      const text = await hearChunk(buf, prompt);
       results.push(`--- part ${i + 1} (${fmt(i * CH)}) ---\n${text}`);
     }
     return { duration: info.duration, analysed_minutes: Math.min(maxMinutes, Math.ceil(info.duration / 60)), heard: results.join('\n') };
