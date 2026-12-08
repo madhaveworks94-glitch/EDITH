@@ -36,6 +36,7 @@ export async function chatCompletion({ messages, tools, role = 'chat', providers
   const accept = (k) => (!providers || providers.includes(provOf(k))) && !!modelFor(provOf(k), role);
   const tried = new Set();
   let previous = null;
+  let useChoice = true; // some models reject tool_choice:"auto"; we retry once without it
 
   for (;;) {
     const key = pickKey(tried, accept);
@@ -57,7 +58,7 @@ export async function chatCompletion({ messages, tools, role = 'chat', providers
           body: JSON.stringify({
             model, messages, temperature,
             ...(maxTokens ? { max_tokens: maxTokens } : {}),
-            ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+            ...(tools?.length ? { tools, ...(useChoice ? { tool_choice: 'auto' } : {}) } : {}),
           }),
         });
         data = await res.json().catch(() => ({}));
@@ -74,6 +75,10 @@ export async function chatCompletion({ messages, tools, role = 'chat', providers
       const status = Number(err?.code) || res.status;
       const errText = typeof err === 'string' ? err : err?.message || data?.message || data?.detail || '';
       const text = `${errText} ${err?.metadata ? JSON.stringify(err.metadata) : ''}`.trim() || `HTTP ${res.status}`;
+      if (status === 400 && tools?.length && /tool/i.test(text)) {
+        if (useChoice) { useChoice = false; attempt--; continue; }
+        throw new Error(`The model "${model}" cannot use tools, and the Director needs that. Open Settings → ${PROVIDER_LABELS[prov]} models and pick another Director model. (${text.slice(0, 120)})`);
+      }
       const action = onFailure(key, status, text, attempt);
       if (action === 'retry') { await sleep(1500); continue; }
       tried.add(key.id); previous = key; break; // rotate to the next key
