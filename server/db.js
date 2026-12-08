@@ -9,9 +9,12 @@ const FILE = path.join(DATA_DIR, 'db.json');
 const defaults = () => ({
   settings: {
     keys: [], // [{id,label,key,status,until,reason,uses}]
-    chatModel: 'google/gemini-2.5-flash',
-    visionModel: 'google/gemini-2.5-flash',
-    audioModel: 'google/gemini-2.5-flash',
+    // models per provider. chat = Director (must support tools), vision = sees frames, audio = hears audio
+    models: {
+      openrouter: { chat: 'google/gemini-2.5-flash', vision: 'google/gemini-2.5-flash', audio: 'google/gemini-2.5-flash' },
+      nvidia: { chat: 'meta/llama-3.3-70b-instruct', vision: 'meta/llama-3.2-90b-vision-instruct', audio: '' },
+      huggingface: { chat: 'openai/gpt-oss-120b', vision: 'Qwen/Qwen2.5-VL-72B-Instruct', audio: 'openai/whisper-large-v3' },
+    },
     gmail: { address: '', appPassword: '' },
     instructions: '',
   },
@@ -23,10 +26,16 @@ function load() {
   try {
     const d = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     const def = defaults();
+    const ds = d.settings || {};
+    const models = {};
+    for (const p of Object.keys(def.settings.models)) models[p] = { ...def.settings.models[p], ...(ds.models?.[p] || {}) };
+    // migrate older single-provider settings
+    if (!ds.models && ds.chatModel) models.openrouter = { chat: ds.chatModel, vision: ds.visionModel || ds.chatModel, audio: ds.audioModel || ds.chatModel };
+    const keys = (ds.keys || []).map((k) => ({ provider: 'openrouter', ...k }));
     return {
       ...def,
       ...d,
-      settings: { ...def.settings, ...(d.settings || {}), gmail: { ...def.settings.gmail, ...(d.settings?.gmail || {}) } },
+      settings: { ...def.settings, ...ds, keys, models, gmail: { ...def.settings.gmail, ...(ds.gmail || {}) } },
     };
   } catch {
     return defaults();
