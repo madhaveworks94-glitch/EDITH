@@ -25,7 +25,8 @@ app.use(express.json({ limit: '25mb' }));
 const cors = (req, res, next) => { res.setHeader('Access-Control-Allow-Origin', '*'); next(); };
 app.use('/assets', cors, express.static(ASSETS_DIR));
 app.use('/renders', cors, express.static(RENDERS_DIR));
-app.use(express.static(path.join(ROOT, 'public')));
+// no-cache: the browser always checks for a newer app.js/style.css, so updates never get stuck on an old copy
+app.use(express.static(path.join(ROOT, 'public'), { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 
 const upload = multer({ dest: path.join(os.tmpdir(), 'edith-uploads'), limits: { fileSize: 2 * 1024 ** 3 } });
 const busy = new Set();
@@ -144,6 +145,8 @@ app.post('/api/chats/:id/message', async (req, res) => {
   res.write(': connected\n\n');
   const emit = (ev) => { try { res.write(`data: ${JSON.stringify(ev)}\n\n`); } catch {} };
   busy.add(chat.id);
+  const t0 = Date.now();
+  console.log(`[turn] start chat=${chat.id} text="${text.slice(0, 40)}"`);
   // keep-alive pings so proxies (like GitHub Codespaces) do not cut the connection while the AI thinks
   const heartbeat = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 8000);
   try {
@@ -153,6 +156,7 @@ app.post('/api/chats/:id/message', async (req, res) => {
     emit({ type: 'error', text: e instanceof NoKeysError ? e.message : `Something went wrong: ${e.message}` });
   } finally {
     clearInterval(heartbeat);
+    console.log(`[turn] end chat=${chat.id} after ${Math.round((Date.now() - t0) / 1000)}s`);
     busy.delete(chat.id);
     emit({ type: 'project', project: publicProject(chat) });
     emit({ type: 'done' });
