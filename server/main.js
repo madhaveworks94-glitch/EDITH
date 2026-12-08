@@ -6,14 +6,14 @@ import express from 'express';
 import multer from 'multer';
 import { PORT, ROOT, ASSETS_DIR, RENDERS_DIR } from './config.js';
 import { getDb, newId, save } from './db.js';
-import { addKey, removeKey, resetKey, publicKeys } from './keys.js';
+import { addKey, removeKey, resetKey, publicKeys, listKeys } from './keys.js';
 import { newProject, addAsset, publicAsset, normalizeScenes, normalizeMusic, setCanvas, findAsset } from './project.js';
 import { runTurn, publicProject } from './director.js';
 import { startRender, getJob, QUALITIES, outputSize } from './render.js';
 import { saveReview, stats as trainingStats, trainingFile } from './training.js';
 import { testGmail } from './gmail.js';
 import { hasFfmpeg } from './senses.js';
-import { NoKeysError } from './llm.js';
+import { NoKeysError, PROVIDERS } from './llm.js';
 
 const app = express();
 app.use(express.json({ limit: '25mb' }));
@@ -37,7 +37,7 @@ const chatView = (c) => ({ id: c.id, title: c.title, createdAt: c.createdAt, upd
 const settingsView = () => {
   const s = getDb().settings;
   return {
-    keys: publicKeys(), chatModel: s.chatModel, visionModel: s.visionModel, audioModel: s.audioModel,
+    keys: publicKeys(), models: s.models,
     instructions: s.instructions, gmail: { address: s.gmail.address, hasPassword: !!s.gmail.appPassword },
   };
 };
@@ -45,7 +45,8 @@ app.get('/api/settings', (req, res) => res.json(settingsView()));
 app.put('/api/settings', wrap((req, res) => {
   const s = getDb().settings;
   const b = req.body || {};
-  for (const k of ['chatModel', 'visionModel', 'audioModel', 'instructions']) if (typeof b[k] === 'string') s[k] = b[k].trim();
+  if (typeof b.instructions === 'string') s.instructions = b.instructions.trim();
+  if (b.models) for (const p of Object.keys(s.models)) for (const r of ['chat', 'vision', 'audio']) if (typeof b.models[p]?.[r] === 'string') s.models[p][r] = b.models[p][r].trim();
   if (b.gmail) {
     if (typeof b.gmail.address === 'string') s.gmail.address = b.gmail.address.trim();
     if (b.gmail.appPassword) s.gmail.appPassword = b.gmail.appPassword.replace(/\s+/g, '');
@@ -53,25 +54,28 @@ app.put('/api/settings', wrap((req, res) => {
   save();
   res.json(settingsView());
 }));
-app.post('/api/keys', wrap((req, res) => { addKey(req.body.label, req.body.key); res.json(settingsView()); }));
+app.post('/api/keys', wrap((req, res) => { addKey(req.body.label, req.body.key, req.body.provider); res.json(settingsView()); }));
 app.delete('/api/keys/:id', wrap((req, res) => { removeKey(req.params.id); res.json(settingsView()); }));
 app.post('/api/keys/:id/reset', wrap((req, res) => { resetKey(req.params.id); res.json(settingsView()); }));
 app.post('/api/gmail/test', wrap(async (req, res) => { await testGmail(); res.json({ ok: true }); }));
 
-let modelCache = { at: 0, list: [] };
+/* model lists per provider, for the suggestions in Settings */
+const modelCache = {};
 app.get('/api/models', wrap(async (req, res) => {
-  if (Date.now() - modelCache.at > 3600e3) {
-    const r = await fetch('https://openrouter.ai/api/v1/models');
-    const j = await r.json();
-    modelCache = {
-      at: Date.now(),
-      list: (j.data || []).map((m) => ({
-        id: m.id, name: m.name, free: Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0,
-        input: m.architecture?.input_modalities || [], tools: (m.supported_parameters || []).includes('tools'),
-      })),
-    };
-  }
-  res.json(modelCache.list);
+  const provider = ['openrouter', 'nvidia', 'huggingface'].includes(req.query.provider) ? req.query.provider : 'openrouter';
+  const c = modelCache[provider];
+  if (c && Date.now() - c.at < 3600e3) return res.json(c.list);
+  const key = listKeys().find((k) => (k.provider || 'openrouter') === provider);
+  const headers = key ? { Authorization: `Bearer ${key.key}` } : {};
+  const r = await fetch(`${PROVIDERS[provider].url}/models`, { headers });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Could not load the ${provider} model list (${r.status}).`);
+  const list = (j.data || []).map((m) => ({
+    id: m.id, name: m.name || m.id,
+    free: provider === 'openrouter' ? Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0 : false,
+  }));
+  modelCache[provider] = { at: Date.now(), list };
+  res.json(list);
 }));
 
 app.get('/api/accounts', (req, res) => res.json(getDb().accounts));
