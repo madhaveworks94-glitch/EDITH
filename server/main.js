@@ -15,6 +15,10 @@ import { testGmail } from './gmail.js';
 import { hasFfmpeg } from './senses.js';
 import { NoKeysError, PROVIDERS } from './llm.js';
 
+// Never let one unexpected error kill the server silently
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', e));
+
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
@@ -41,6 +45,7 @@ const settingsView = () => {
     instructions: s.instructions, gmail: { address: s.gmail.address, hasPassword: !!s.gmail.appPassword },
   };
 };
+app.get('/api/health', (req, res) => res.json({ ok: true, time: Date.now(), busy: [...busy] }));
 app.get('/api/settings', (req, res) => res.json(settingsView()));
 app.put('/api/settings', wrap((req, res) => {
   const s = getDb().settings;
@@ -134,14 +139,20 @@ app.post('/api/chats/:id/message', async (req, res) => {
   const text = String(req.body.text || '').trim();
   if (!text) return res.status(400).json({ error: 'Empty message.' });
 
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders?.();
+  res.write(': connected\n\n');
   const emit = (ev) => { try { res.write(`data: ${JSON.stringify(ev)}\n\n`); } catch {} };
   busy.add(chat.id);
+  // keep-alive pings so proxies (like GitHub Codespaces) do not cut the connection while the AI thinks
+  const heartbeat = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 8000);
   try {
     await runTurn(chat, text, req.body.attachments || [], emit);
   } catch (e) {
+    console.error('[turn error]', e);
     emit({ type: 'error', text: e instanceof NoKeysError ? e.message : `Something went wrong: ${e.message}` });
   } finally {
+    clearInterval(heartbeat);
     busy.delete(chat.id);
     emit({ type: 'project', project: publicProject(chat) });
     emit({ type: 'done' });
