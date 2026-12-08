@@ -459,45 +459,70 @@ function renderReview(body) {
 }
 
 /* ---------- settings ---------- */
+const PROVS = [['nvidia', 'NVIDIA'], ['huggingface', 'Hugging Face'], ['openrouter', 'OpenRouter']];
+const PROV_HELP = {
+  nvidia: 'Key starts with nvapi-. Get it at build.nvidia.com. Audio is not supported by NVIDIA chat models, leave Hearing empty.',
+  huggingface: 'Token starts with hf_ (needs "Inference Providers" permission). Hearing = a Whisper speech model (transcript only).',
+  openrouter: 'Key starts with sk-or-. Hearing = a chat model that accepts audio (full music analysis).',
+};
 async function refreshSettings() { try { S.settings = await api('/api/settings'); renderKeyBadge(); } catch {} }
 async function openSettings() {
   await refreshSettings();
-  if (!S.models) api('/api/models').then((m) => { S.models = m; const dl = $('#modelList'); if (dl) dl.replaceChildren(...m.map((x) => h('option', { value: x.id }, `${x.free ? '[free] ' : ''}${x.name}`))); }).catch(() => {});
   drawSettings(); $('#settings').showModal();
+  for (const [p] of PROVS) {
+    api(`/api/models?provider=${p}`).then((list) => { const dl = $(`#ml-${p}`); if (dl) dl.replaceChildren(...list.slice(0, 600).map((x) => h('option', { value: x.id }, `${x.free ? '[free] ' : ''}${x.name}`))); }).catch(() => {});
+  }
 }
 function drawSettings() {
   const s = S.settings; const dlg = $('#settings'); dlg.replaceChildren();
-  const label = h('input', { type: 'text', placeholder: 'Label (optional)' }); const key = h('input', { type: 'password', placeholder: 'Paste OpenRouter key (sk-or-...)' });
+  const label = h('input', { type: 'text', placeholder: 'Label (optional)' });
+  const key = h('input', { type: 'password', placeholder: 'Paste key (nvapi-… / hf_… / sk-or-…)' });
+  const provSel = h('select', {}, h('option', { value: '' }, 'Auto-detect'), PROVS.map(([id, n]) => h('option', { value: id }, n)));
   const fmtUntil = (k) => (k.until ? ` until ${new Date(k.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '');
   const keysBox = h('div', { class: 'f', style: { gridTemplateColumns: '1fr' } }, s.keys.length ? s.keys.map((k, i) => h('div', { class: 'keyrow' },
-    h('div', {}, h('b', {}, `${i + 1}. ${k.label}`), ' ', h('span', { class: 'note' }, `${k.masked} · used ${k.uses}×`), k.reason ? h('div', { class: 'note' }, k.reason) : null),
+    h('div', {}, h('b', {}, `${i + 1}. ${k.label}`), ' ', h('span', { class: 'note' }, `${k.providerLabel} · ${k.masked} · used ${k.uses}×`), k.reason ? h('div', { class: 'note' }, k.reason) : null),
     h('div', { class: 'row' }, k.current ? h('span', { class: 'st current' }, 'in use') : null, h('span', { class: 'st ' + k.status }, k.status + fmtUntil(k)),
       k.status !== 'ok' ? h('button', { class: 'btn small', onclick: async () => { S.settings = await api(`/api/keys/${k.id}/reset`, { method: 'POST' }); renderKeyBadge(); drawSettings(); } }, 'Re-enable') : null,
       h('button', { class: 'btn small danger', onclick: async () => { S.settings = await api(`/api/keys/${k.id}`, { method: 'DELETE' }); renderKeyBadge(); drawSettings(); } }, '🗑')))) : h('div', { class: 'note' }, 'No keys yet.'));
-  const chat = h('input', { type: 'text', value: s.chatModel, list: 'modelList' }); const vis = h('input', { type: 'text', value: s.visionModel, list: 'modelList' }); const aud = h('input', { type: 'text', value: s.audioModel, list: 'modelList' });
+
+  // models per provider
+  const mi = {};
+  const modelBox = h('div', { class: 'f', style: { gridTemplateColumns: '1fr' } }, PROVS.map(([p, name]) => {
+    mi[p] = {};
+    const m = s.models[p] || {};
+    const used = s.keys.some((k) => k.provider === p);
+    const mk = (role, text) => { mi[p][role] = h('input', { type: 'text', value: m[role] || '', list: `ml-${p}`, placeholder: role === 'audio' && p === 'nvidia' ? '(not supported)' : '' }); return h('label', {}, text, mi[p][role]); };
+    return h('details', { open: used }, h('summary', { style: { cursor: 'pointer', padding: '6px 0' } }, `${name} models${used ? '' : ' (no key added)'}`),
+      h('datalist', { id: `ml-${p}` }),
+      h('div', { class: 'note' }, PROV_HELP[p]),
+      h('div', { class: 'f', style: { gridTemplateColumns: '1fr', marginTop: '8px' } }, mk('chat', 'Director (must support tools)'), mk('vision', 'Vision (sees frames, must accept images)'), mk('audio', 'Hearing')));
+  }));
+
   const gAddr = h('input', { type: 'text', value: s.gmail.address, placeholder: 'you@gmail.com' }); const gPass = h('input', { type: 'password', placeholder: s.gmail.hasPassword ? 'saved (type to replace)' : '16-letter app password' });
   const instr = h('textarea', { rows: 3, placeholder: 'Always do / never do… (brand rules, language, style)' }); instr.value = s.instructions || '';
   const accBox = h('div', { class: 'f', style: { gridTemplateColumns: '1fr' } }); const trainBox = h('div', { class: 'note' }, 'Loading…');
   api('/api/accounts').then((a) => a.length ? accBox.replaceChildren(...a.map((x) => h('div', { class: 'keyrow' }, h('div', {}, h('b', {}, x.site), h('div', { class: 'note' }, x.username)), h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: (e) => { e.target.textContent = x.password; } }, 'Show password'), h('button', { class: 'btn small danger', onclick: async () => { await api(`/api/accounts/${x.id}`, { method: 'DELETE' }); drawSettings(); } }, '🗑'))))) : (accBox.textContent = 'No accounts created by the agent yet.'));
   api('/api/training/stats').then((t) => trainBox.replaceChildren(`${t.count} reviews saved${t.avgRating ? ` · average ★${t.avgRating}` : ''}  `, t.count ? h('a', { href: '/api/training/export', class: 'btn small' }, 'Export .jsonl') : null));
+
+  const save = async () => {
+    const models = {}; for (const [p] of PROVS) { models[p] = {}; for (const r of ['chat', 'vision', 'audio']) models[p][r] = mi[p][r].value; }
+    S.settings = await api('/api/settings', { method: 'PUT', body: { models, instructions: instr.value, gmail: { address: gAddr.value, appPassword: gPass.value } } });
+    renderKeyBadge();
+  };
   dlg.append(h('div', { class: 'dlg' },
     h('header', {}, 'Settings', h('button', { class: 'btn small', onclick: () => dlg.close() }, '✕')),
     h('div', { class: 'body' },
-      h('section', { class: 'panel' }, h('h4', {}, 'API keys (OpenRouter)'), h('div', { class: 'note' }, 'Keys are used one by one, top to bottom. When one runs out, EDITH switches to the next and hands it the full context.'), keysBox,
-        h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('div', { style: { flex: 1 } }, label), h('div', { style: { flex: 2 } }, key), h('button', { class: 'btn primary small', onclick: async () => { try { S.settings = await api('/api/keys', { method: 'POST', body: { label: label.value, key: key.value } }); renderKeyBadge(); drawSettings(); } catch (e) { toast(e.message); } } }, 'Add'))),
-      h('section', { class: 'panel' }, h('h4', {}, 'Models'), h('datalist', { id: 'modelList' }, (S.models || []).map((x) => h('option', { value: x.id }, `${x.free ? '[free] ' : ''}${x.name}`))),
-        h('div', { class: 'f', style: { gridTemplateColumns: '1fr' } }, h('label', {}, 'Director (must support tools)', chat), h('label', {}, 'Vision (sees frames, must accept images)', vis), h('label', {}, 'Hearing (must accept audio)', aud))),
+      h('section', { class: 'panel' }, h('h4', {}, 'API keys'), h('div', { class: 'note' }, 'Keys are used one by one, top to bottom (any mix of NVIDIA, Hugging Face, OpenRouter). When one runs out, EDITH switches to the next and hands it the full context.'), keysBox,
+        h('div', { class: 'f', style: { gridTemplateColumns: '1fr' } }, h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, h('div', { style: { flex: 1 } }, label), h('div', { style: { flex: 1 } }, provSel)), key,
+          h('button', { class: 'btn primary', onclick: async () => { try { S.settings = await api('/api/keys', { method: 'POST', body: { label: label.value, key: key.value, provider: provSel.value } }); renderKeyBadge(); drawSettings(); toast('Key added'); } catch (e) { toast(e.message); } } }, 'Add key'))),
+      h('section', { class: 'panel' }, h('h4', {}, 'Models (per provider)'), h('div', { class: 'note' }, 'When EDITH switches key, it also switches to that provider’s model. Suggestions appear as you type.'), modelBox),
       h('section', { class: 'panel' }, h('h4', {}, 'Gmail (for the browser agent)'), h('div', { class: 'note' }, 'Use a Google App Password (Account → Security → 2-Step Verification → App passwords). IMAP must be on in Gmail settings.'),
         h('div', { class: 'f' }, h('label', {}, 'Address', gAddr), h('label', {}, 'App password', gPass)),
-        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: async () => { try { await saveSettings({ chat, vis, aud, gAddr, gPass, instr }, true); await api('/api/gmail/test', { method: 'POST' }); toast('Gmail connected ✓'); } catch (e) { toast('Gmail: ' + e.message); } } }, 'Save & test'))),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: async () => { try { await save(); await api('/api/gmail/test', { method: 'POST' }); toast('Gmail connected ✓'); } catch (e) { toast('Gmail: ' + e.message); } } }, 'Save & test'))),
       h('section', { class: 'panel' }, h('h4', {}, 'Standing instructions'), instr),
       h('section', { class: 'panel' }, h('h4', {}, 'Accounts the agent created'), accBox),
       h('section', { class: 'panel' }, h('h4', {}, 'Training data'), trainBox)),
-    h('footer', {}, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close'), h('button', { class: 'btn primary', onclick: async () => { try { await saveSettings({ chat, vis, aud, gAddr, gPass, instr }); dlg.close(); toast('Settings saved'); } catch (e) { toast(e.message); } } }, 'Save'))));
-}
-async function saveSettings(f, quiet) {
-  S.settings = await api('/api/settings', { method: 'PUT', body: { chatModel: f.chat.value, visionModel: f.vis.value, audioModel: f.aud.value, instructions: f.instr.value, gmail: { address: f.gAddr.value, appPassword: f.gPass.value } } });
-  renderKeyBadge();
+    h('footer', {}, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close'), h('button', { class: 'btn primary', onclick: async () => { try { await save(); dlg.close(); toast('Settings saved'); } catch (e) { toast(e.message); } } }, 'Save'))));
 }
 
 /* ---------- wire up ---------- */
