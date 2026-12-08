@@ -15,9 +15,20 @@ function effective(k, now = Date.now()) {
   return 'ok';
 }
 
-export function pickKey(exclude = new Set()) {
+export const PROVIDER_LABELS = { openrouter: 'OpenRouter', nvidia: 'NVIDIA', huggingface: 'Hugging Face' };
+
+/** Guess the provider from the key text. */
+export function detectProvider(key) {
+  if (/^sk-or-/i.test(key)) return 'openrouter';
+  if (/^nvapi-/i.test(key)) return 'nvidia';
+  if (/^hf_/i.test(key)) return 'huggingface';
+  return null;
+}
+
+/** First usable key (in your order). `accept` can filter keys, e.g. by provider. */
+export function pickKey(exclude = new Set(), accept = () => true) {
   const now = Date.now();
-  return listKeys().find((k) => !exclude.has(k.id) && effective(k, now) === 'ok') || null;
+  return listKeys().find((k) => !exclude.has(k.id) && effective(k, now) === 'ok' && accept(k)) || null;
 }
 
 export function publicKeys() {
@@ -26,6 +37,8 @@ export function publicKeys() {
   return listKeys().map((k) => ({
     id: k.id,
     label: k.label,
+    provider: k.provider || 'openrouter',
+    providerLabel: PROVIDER_LABELS[k.provider || 'openrouter'],
     masked: mask(k.key),
     status: effective(k, now),
     until: effective(k, now) === 'ok' || k.status === 'invalid' ? null : k.until,
@@ -35,11 +48,13 @@ export function publicKeys() {
   }));
 }
 
-export function addKey(label, key) {
+export function addKey(label, key, provider) {
   key = String(key || '').trim();
   if (!key) throw new Error('Paste a key first.');
   if (listKeys().some((k) => k.key === key)) throw new Error('This key is already added.');
-  const k = { id: newId('k_'), label: (label || `Key ${listKeys().length + 1}`).trim(), key, status: 'ok', uses: 0 };
+  provider = PROVIDER_LABELS[provider] ? provider : detectProvider(key);
+  if (!provider) throw new Error('I could not tell which service this key is for. Choose NVIDIA, Hugging Face or OpenRouter in the list.');
+  const k = { id: newId('k_'), label: (label || `${PROVIDER_LABELS[provider]} ${listKeys().length + 1}`).trim(), provider, key, status: 'ok', uses: 0 };
   listKeys().push(k);
   save();
   return k;
